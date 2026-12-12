@@ -2,6 +2,8 @@
 
 Simulasi 3D buku skripsi hardcover (A4, biru elektrik #0066FF) untuk Universitas Putra Indonesia YPTK, dibangun dengan React, TypeScript, Vite, dan Three.js.
 
+**Demo:** https://arifmrzd.github.io/thesis-3d-preview/ (dideploy otomatis ke GitHub Pages setiap push ke `main`).
+
 ## Menjalankan
 
 ```powershell
