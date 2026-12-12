@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BookConfig } from '../types';
+import type { BookConfig, BookPose } from '../types';
 import { BOARD_MM, PAPER, SQUARE_MM, computeDimensions } from '../data/thesis';
 import { paintBackCover } from './BackCover';
 import { paintSpine } from './BookSpine';
@@ -23,12 +23,25 @@ const BOARD_X = SPINE_X + BOARD + BOARD_W / 2;
 const LAMINATE_GAP = 0.0004;
 const CLOTH_TILES = 12; // weave repeats across the board width
 
+/** How far each pose tips the head of the book back, in degrees. */
+export const POSE_TILT: Record<BookPose, number> = { standing: 0, leaning: 15, lying: 90 };
+// Display stand for the leaning pose: a back plate flush with the back cover, on a base board.
+const STAND_T = 0.03;
+const STAND_BACK_H = BOOK_HEIGHT * 0.7;
+const STAND_MARGIN = 0.06;
+
 /**
  * The hardcover book: front board, back board, spine, text block and a thin
  * protective laminate over the outer cover. Rebuilt in place when the config changes.
  */
 export class ThesisBook {
+  /** Book and stand. The book itself sits in `body`, which tilts about the book's centre. */
   readonly group = new THREE.Group();
+  private readonly body = new THREE.Group();
+  private readonly standMaterial = new THREE.MeshStandardMaterial({ color: 0xd2bf9f, roughness: 0.72 });
+  private readonly standBack = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W * 0.6, STAND_BACK_H, STAND_T), this.standMaterial);
+  private readonly standBase = new THREE.Mesh(new THREE.BoxGeometry(BOARD_W * 0.8, STAND_T, 1), this.standMaterial);
+  private total = 0;
   private readonly clothTexture = createClothTexture();
   private readonly spineBump = this.clothTexture.clone();
   private readonly cloth = new THREE.MeshStandardMaterial({ roughness: 0.86, bumpMap: this.clothTexture, bumpScale: 0.6 });
@@ -59,7 +72,7 @@ export class ThesisBook {
   /** Inputs each texture was last painted from, so unchanged artwork is not repainted. */
   private readonly painted = new Map<string, string>();
   private layoutKey = '';
-  /** Lowest point of the (tilted) book, where the floor goes. */
+  /** Lowest point of the book and stand, where the floor goes. */
   bottom = -BOOK_HEIGHT / 2;
 
   constructor(logo: HTMLImageElement | null) {
@@ -71,7 +84,7 @@ export class ThesisBook {
     this.front = new THREE.Mesh(this.boardGeometry, [c, c, c, c, this.frontArt, c]);
     this.back = new THREE.Mesh(this.boardGeometry, [c, c, c, c, c, this.backArt]);
     this.spine = new THREE.Mesh(new THREE.BoxGeometry(BOARD, BOOK_HEIGHT, 1), [c, this.spineArt, c, c, c, c]);
-    for (const mesh of [this.front, this.back, this.spine]) {
+    for (const mesh of [this.front, this.back, this.spine, this.standBack, this.standBase]) {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
     }
@@ -83,7 +96,8 @@ export class ThesisBook {
     this.laminateFront.position.x = this.laminateBack.position.x = BOARD_X;
     this.laminateSpine.position.x = SPINE_X - LAMINATE_GAP;
 
-    this.group.add(this.front, this.back, this.spine, this.pages.group, this.laminateFront, this.laminateBack, this.laminateSpine);
+    this.body.add(this.front, this.back, this.spine, this.pages.group, this.laminateFront, this.laminateBack, this.laminateSpine, this.standBack);
+    this.group.add(this.body, this.standBase);
   }
 
   private laminatePlane(width: number, rotationY: number): THREE.Mesh {
@@ -98,10 +112,7 @@ export class ThesisBook {
     const { coverColor: color, backCover } = config;
     const back = JSON.stringify(backCover);
     const spine = totalMm.toFixed(3);
-    const tilt = THREE.MathUtils.degToRad(config.tiltDeg);
-
-    this.group.rotation.x = -tilt; // the head tips back, so at 90° the front cover faces up
-    this.bottom = -(BOOK_HEIGHT / 2) * Math.cos(tilt) - ((totalMm * MM) / 2) * Math.sin(tilt);
+    this.standBack.visible = this.standBase.visible = config.pose === 'leaning';
 
     this.cloth.color.set(color);
     this.paint(this.frontArt, 'map', color, () => paintFrontCover(false, color, BOARD_W_MM, BOARD_H_MM, this.logo));
@@ -116,6 +127,23 @@ export class ThesisBook {
       this.layoutKey = layoutKey;
       this.layout(blockMm * MM, totalMm * MM, sheets);
     }
+  }
+
+  /** Tips the head of the book back by `deg` (0 = standing, 90 = lying, front cover up) and rests it on the floor or stand. */
+  setTilt(deg: number): void {
+    const tilt = THREE.MathUtils.degToRad(deg);
+    const sin = Math.sin(tilt);
+    const cos = Math.cos(tilt);
+    const t = this.total;
+    this.body.rotation.x = -tilt;
+    const lowest = -(BOOK_HEIGHT / 2) * cos - (t / 2) * sin; // the back cover's bottom edge
+    // the base runs from just past the front bottom edge to just past the top of the back plate
+    const front = (BOOK_HEIGHT / 2) * sin + (t / 2) * cos + STAND_MARGIN;
+    const plateTop = this.standBack.position.y + STAND_BACK_H / 2;
+    const back = -plateTop * sin - (t / 2 + STAND_T) * cos - STAND_MARGIN;
+    this.standBase.scale.z = front - back;
+    this.standBase.position.set(0, lowest - STAND_T / 2, (front + back) / 2);
+    this.bottom = lowest - (this.standBase.visible ? STAND_T : 0);
   }
 
   private paint(material: THREE.MeshStandardMaterial, slot: 'map' | 'mask', inputs: string, make: () => THREE.Texture): void {
@@ -134,6 +162,10 @@ export class ThesisBook {
   }
 
   private layout(block: number, total: number, sheets: number): void {
+    this.total = total;
+    // raised so its lower back corner meets the base at the leaning angle
+    const lift = STAND_T * Math.tan(THREE.MathUtils.degToRad(POSE_TILT.leaning));
+    this.standBack.position.set(0, -BOOK_HEIGHT / 2 + STAND_BACK_H / 2 + lift, -total / 2 - STAND_T / 2);
     this.front.position.set(BOARD_X, 0, total / 2 - BOARD / 2);
     this.back.position.set(BOARD_X, 0, -total / 2 + BOARD / 2);
     this.spine.geometry.dispose();
@@ -154,6 +186,9 @@ export class ThesisBook {
     }
     this.cloth.dispose();
     this.laminate.dispose();
+    this.standMaterial.dispose();
+    this.standBack.geometry.dispose();
+    this.standBase.geometry.dispose();
     this.clothTexture.dispose();
     this.spineBump.dispose();
     this.boardGeometry.dispose();

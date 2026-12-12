@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { BookConfig, ViewPresetId, ViewState } from '../types';
-import { BOOK_HEIGHT, ThesisBook } from './ThesisBook';
+import { BOOK_HEIGHT, POSE_TILT, ThesisBook } from './ThesisBook';
 
 export const VIEW_PRESETS: Record<ViewPresetId, { label: string; azimuth: number; elevation: number }> = {
   default: { label: 'Default View', azimuth: -32, elevation: 12 },
@@ -18,6 +18,7 @@ const FOV = 35;
 const MIN_DISTANCE = 1.2; // close enough to read the title lines
 const MAX_DISTANCE = 11;
 const TWEEN_MS = 900;
+const POSE_MS = 700;
 const ZOOM_SMOOTHING = 14; // per second; higher settles faster
 const WHEEL_ZOOM = 0.001; // distance change per wheel pixel, ~10% per notch
 const PRESET_TOLERANCE = THREE.MathUtils.degToRad(3);
@@ -59,6 +60,8 @@ export class ThesisScene {
   private zoomAnchor: THREE.Vector3 | null = null; // point under the cursor that a wheel zoom-in closes in on
   private readonly raycaster = new THREE.Raycaster();
   private lastReport = '';
+  private tilt: number;
+  private tiltTween: { from: number; to: number; start: number } | null = null;
 
   constructor(host: HTMLElement, logo: HTMLImageElement | null, config: BookConfig, onView: (view: ViewState) => void) {
     this.host = host;
@@ -117,9 +120,9 @@ export class ThesisScene {
 
     this.book = new ThesisBook(logo);
     this.book.update(config);
-    this.floor.position.y = this.book.bottom - 0.001;
+    this.tilt = POSE_TILT[config.pose];
+    this.applyTilt();
     this.scene.add(this.book.group);
-    this.renderer.shadowMap.needsUpdate = true;
 
     this.resizeObserver = new ResizeObserver(this.resize);
     this.resizeObserver.observe(host);
@@ -208,9 +211,17 @@ export class ThesisScene {
 
     if (this.pendingConfig) {
       this.book.update(this.pendingConfig);
-      this.floor.position.y = this.book.bottom - 0.001;
+      const to = POSE_TILT[this.pendingConfig.pose];
+      if (to !== (this.tiltTween?.to ?? this.tilt)) this.tiltTween = { from: this.tilt, to, start: now };
+      this.applyTilt();
       this.pendingConfig = null;
-      this.renderer.shadowMap.needsUpdate = true;
+      this.dirty = true;
+    }
+    if (this.tiltTween) {
+      const t = THREE.MathUtils.clamp((now - this.tiltTween.start) / POSE_MS, 0, 1);
+      this.tilt = THREE.MathUtils.lerp(this.tiltTween.from, this.tiltTween.to, easeInOutCubic(t));
+      if (t === 1) this.tiltTween = null;
+      this.applyTilt();
       this.dirty = true;
     }
     const zooming = this.zoomTarget !== null;
@@ -257,6 +268,12 @@ export class ThesisScene {
     if (hit) return hit.point.clone();
     const facing = new THREE.Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), this.controls.target);
     return this.raycaster.ray.intersectPlane(facing, new THREE.Vector3()) ?? this.controls.target.clone();
+  }
+
+  private applyTilt(): void {
+    this.book.setTilt(this.tilt);
+    this.floor.position.y = this.book.bottom - 0.001;
+    this.renderer.shadowMap.needsUpdate = true;
   }
 
   private distance(): number {

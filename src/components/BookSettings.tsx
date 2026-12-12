@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { SlidersHorizontal } from 'lucide-react';
-import type { BookConfig, PrintMode } from '../types';
+import type { BookConfig, BookPose, PrintMode } from '../types';
 import { DEFAULT_COVER_COLOR, MAX_PAGES, formatNumber } from '../data/thesis';
 
 interface BookSettingsProps {
@@ -11,6 +11,12 @@ interface BookSettingsProps {
 const PRINT_MODES: { value: PrintMode; label: string }[] = [
   { value: 'single', label: 'Satu sisi' },
   { value: 'duplex', label: 'Bolak-balik' },
+];
+
+const POSES: { value: BookPose; label: string }[] = [
+  { value: 'standing', label: 'Berdiri' },
+  { value: 'leaning', label: 'Bersandar' },
+  { value: 'lying', label: 'Diletakkan' },
 ];
 
 /** Number box that lets the user clear and retype, committing only valid page counts. */
@@ -123,23 +129,23 @@ export function BookSettings({ config, onChange }: BookSettingsProps) {
         </div>
       </div>
 
-      <div className="field">
-        <div className="field-head">
-          <label htmlFor={`${id}-tilt`}>Kemiringan buku</label>
-          <span className="field-value">
-            {config.tiltDeg}°{config.tiltDeg === 0 ? ' · berdiri' : config.tiltDeg === 90 ? ' · rebah' : ''}
-          </span>
+      <fieldset className="field">
+        <legend>Posisi buku</legend>
+        <div className="segmented">
+          {POSES.map((pose) => (
+            <label key={pose.value}>
+              <input
+                type="radio"
+                name={`${id}-pose`}
+                value={pose.value}
+                checked={config.pose === pose.value}
+                onChange={() => onChange({ pose: pose.value })}
+              />
+              {pose.label}
+            </label>
+          ))}
         </div>
-        <input
-          id={`${id}-tilt`}
-          type="range"
-          min={0}
-          max={90}
-          step={1}
-          value={config.tiltDeg}
-          onChange={(e) => onChange({ tiltDeg: e.target.valueAsNumber })}
-        />
-      </div>
+      </fieldset>
 
       <div className="field">
         <label htmlFor={`${id}-back`}>Teks sampul belakang</label>

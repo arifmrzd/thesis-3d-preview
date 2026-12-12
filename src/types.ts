@@ -1,5 +1,8 @@
 export type PrintMode = 'single' | 'duplex';
 
+/** Standing upright, leaning back on a display stand, or lying on the table with the front cover up. */
+export type BookPose = 'standing' | 'leaning' | 'lying';
+
 export interface BackCoverContent {
   /** Free text printed on the back cover; empty keeps it plain. */
   text: string;
@@ -13,8 +16,7 @@ export interface BookConfig {
   paperThicknessMm: number;
   coverColor: string;
   backCover: BackCoverContent;
-  /** Degrees the book leans back onto its back cover: 0 = standing, 90 = lying flat, front cover up. */
-  tiltDeg: number;
+  pose: BookPose;
 }
 
 export interface BookDimensions {
