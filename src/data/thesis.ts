@@ -58,6 +58,7 @@ export const DEFAULT_CONFIG: BookConfig = {
   paperThicknessMm: 0.1,
   coverColor: DEFAULT_COVER_COLOR,
   backCover: { text: '', showLogo: false },
+  tiltDeg: 0,
 };
 
 export function computeDimensions(config: BookConfig): BookDimensions {

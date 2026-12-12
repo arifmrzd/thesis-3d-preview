@@ -13,6 +13,8 @@ export interface BookConfig {
   paperThicknessMm: number;
   coverColor: string;
   backCover: BackCoverContent;
+  /** Degrees the book leans back onto its back cover: 0 = standing, 90 = lying flat, front cover up. */
+  tiltDeg: number;
 }
 
 export interface BookDimensions {

@@ -15,7 +15,7 @@ export const VIEW_PRESETS: Record<ViewPresetId, { label: string; azimuth: number
 };
 
 const FOV = 35;
-const MIN_DISTANCE = 2.4;
+const MIN_DISTANCE = 1.2; // close enough to read the title lines
 const MAX_DISTANCE = 11;
 const TWEEN_MS = 900;
 const ZOOM_SMOOTHING = 14; // per second; higher settles faster
@@ -23,6 +23,7 @@ const WHEEL_ZOOM = 0.001; // distance change per wheel pixel, ~10% per notch
 const PRESET_TOLERANCE = THREE.MathUtils.degToRad(3);
 const TAU = Math.PI * 2;
 const ORIGIN = new THREE.Vector3();
+const MAX_TARGET_RADIUS = BOOK_HEIGHT * 0.55; // panning and cursor zoom stay on the book
 
 const toSpherical = (azimuth: number, elevation: number, radius = 1) =>
   new THREE.Spherical(radius, THREE.MathUtils.degToRad(90 - elevation), THREE.MathUtils.degToRad(azimuth));
@@ -55,6 +56,8 @@ export class ThesisScene {
   private pendingConfig: BookConfig | null = null;
   private tween: Tween | null = null;
   private zoomTarget: number | null = null; // distance the camera is gliding to
+  private zoomAnchor: THREE.Vector3 | null = null; // point under the cursor that a wheel zoom-in closes in on
+  private readonly raycaster = new THREE.Raycaster();
   private lastReport = '';
 
   constructor(host: HTMLElement, logo: HTMLImageElement | null, config: BookConfig, onView: (view: ViewState) => void) {
@@ -80,7 +83,7 @@ export class ThesisScene {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.enablePan = false;
+    this.controls.maxTargetRadius = MAX_TARGET_RADIUS;
     this.controls.minDistance = MIN_DISTANCE;
     this.controls.maxDistance = MAX_DISTANCE;
     this.controls.rotateSpeed = 0.8;
@@ -109,12 +112,12 @@ export class ThesisScene {
 
     this.floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ color: 0x0a1530, opacity: 0.26 }));
     this.floor.rotation.x = -Math.PI / 2;
-    this.floor.position.y = -BOOK_HEIGHT / 2 - 0.001;
     this.floor.receiveShadow = true;
     this.scene.add(this.floor);
 
     this.book = new ThesisBook(logo);
     this.book.update(config);
+    this.floor.position.y = this.book.bottom - 0.001;
     this.scene.add(this.book.group);
     this.renderer.shadowMap.needsUpdate = true;
 
@@ -148,6 +151,7 @@ export class ThesisScene {
   /** 0 = farthest, 100 = closest. */
   setZoom(percent: number): void {
     this.tween = null;
+    this.zoomAnchor = null;
     this.zoomTarget = MAX_DISTANCE - (THREE.MathUtils.clamp(percent, 0, 100) / 100) * (MAX_DISTANCE - MIN_DISTANCE);
   }
 
@@ -171,6 +175,7 @@ export class ThesisScene {
   private readonly cancelMotion = () => {
     this.tween = null;
     this.zoomTarget = null;
+    this.zoomAnchor = null;
   };
 
   private readonly markDirty = () => {
@@ -183,6 +188,7 @@ export class ThesisScene {
     const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1);
     const from = this.zoomTarget ?? this.distance();
     this.tween = null;
+    if (pixels < 0) this.zoomAnchor = this.pointUnder(event);
     this.zoomTarget = THREE.MathUtils.clamp(from * Math.exp(pixels * WHEEL_ZOOM), MIN_DISTANCE, MAX_DISTANCE);
   };
 
@@ -202,6 +208,7 @@ export class ThesisScene {
 
     if (this.pendingConfig) {
       this.book.update(this.pendingConfig);
+      this.floor.position.y = this.book.bottom - 0.001;
       this.pendingConfig = null;
       this.renderer.shadowMap.needsUpdate = true;
       this.dirty = true;
@@ -228,8 +235,28 @@ export class ThesisScene {
       next = target;
       this.zoomTarget = null;
     }
-    const offset = this.camera.position.clone().sub(this.controls.target).setLength(next);
-    this.camera.position.copy(this.controls.target).add(offset);
+    const pivot = this.controls.target;
+    const offset = this.camera.position.clone().sub(pivot);
+    if (next < current && this.zoomAnchor) {
+      // scale the whole view about the anchor, so the point under the cursor stays put
+      pivot.sub(this.zoomAnchor).multiplyScalar(next / current).add(this.zoomAnchor);
+    } else if (next > current) {
+      // zooming out drifts back to the middle of the book, reaching it at the farthest distance
+      pivot.lerp(ORIGIN, (next - current) / (MAX_DISTANCE - current));
+    }
+    this.camera.position.copy(pivot).add(offset.setLength(next));
+    if (this.zoomTarget === null) this.zoomAnchor = null;
+  }
+
+  /** The point on the book under the pointer, or on the plane through the pivot when it misses the book. */
+  private pointUnder(event: MouseEvent): THREE.Vector3 {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((event.clientY - rect.top) / rect.height) * 2);
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = this.raycaster.intersectObject(this.book.group, true)[0];
+    if (hit) return hit.point.clone();
+    const facing = new THREE.Plane().setFromNormalAndCoplanarPoint(this.camera.getWorldDirection(new THREE.Vector3()), this.controls.target);
+    return this.raycaster.ray.intersectPlane(facing, new THREE.Vector3()) ?? this.controls.target.clone();
   }
 
   private distance(): number {
@@ -254,6 +281,7 @@ export class ThesisScene {
     // go the short way round
     to.theta = from.theta + ((((to.theta - from.theta) % TAU) + TAU + Math.PI) % TAU) - Math.PI;
     this.zoomTarget = null;
+    this.zoomAnchor = null;
     this.tween = { from, to, targetFrom: this.controls.target.clone(), start: performance.now() };
   }
 

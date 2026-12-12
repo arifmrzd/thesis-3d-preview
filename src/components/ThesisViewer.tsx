@@ -92,7 +92,7 @@ export function ThesisViewer({ config, autoRotate, onViewChange, children, ref }
         ref={hostRef}
         className="viewer-canvas"
         role="region"
-        aria-label="Model 3D buku skripsi. Seret untuk memutar, gulir atau cubit untuk zoom."
+        aria-label="Model 3D buku skripsi. Seret untuk memutar, klik kanan lalu seret (atau dua jari) untuk menggeser, gulir atau cubit untuk zoom ke titik yang ditunjuk."
       />
       {status === 'ready' && children}
       {status === 'loading' && (

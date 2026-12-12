@@ -124,6 +124,24 @@ export function BookSettings({ config, onChange }: BookSettingsProps) {
       </div>
 
       <div className="field">
+        <div className="field-head">
+          <label htmlFor={`${id}-tilt`}>Kemiringan buku</label>
+          <span className="field-value">
+            {config.tiltDeg}°{config.tiltDeg === 0 ? ' · berdiri' : config.tiltDeg === 90 ? ' · rebah' : ''}
+          </span>
+        </div>
+        <input
+          id={`${id}-tilt`}
+          type="range"
+          min={0}
+          max={90}
+          step={1}
+          value={config.tiltDeg}
+          onChange={(e) => onChange({ tiltDeg: e.target.valueAsNumber })}
+        />
+      </div>
+
+      <div className="field">
         <label htmlFor={`${id}-back`}>Teks sampul belakang</label>
         <textarea
           id={`${id}-back`}

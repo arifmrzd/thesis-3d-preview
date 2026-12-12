@@ -59,6 +59,8 @@ export class ThesisBook {
   /** Inputs each texture was last painted from, so unchanged artwork is not repainted. */
   private readonly painted = new Map<string, string>();
   private layoutKey = '';
+  /** Lowest point of the (tilted) book, where the floor goes. */
+  bottom = -BOOK_HEIGHT / 2;
 
   constructor(logo: HTMLImageElement | null) {
     this.logo = logo;
@@ -96,6 +98,10 @@ export class ThesisBook {
     const { coverColor: color, backCover } = config;
     const back = JSON.stringify(backCover);
     const spine = totalMm.toFixed(3);
+    const tilt = THREE.MathUtils.degToRad(config.tiltDeg);
+
+    this.group.rotation.x = -tilt; // the head tips back, so at 90° the front cover faces up
+    this.bottom = -(BOOK_HEIGHT / 2) * Math.cos(tilt) - ((totalMm * MM) / 2) * Math.sin(tilt);
 
     this.cloth.color.set(color);
     this.paint(this.frontArt, 'map', color, () => paintFrontCover(false, color, BOARD_W_MM, BOARD_H_MM, this.logo));
