@@ -1,0 +1,254 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import type { BookConfig, ViewPresetId, ViewState } from '../types';
+import { BOOK_HEIGHT, ThesisBook } from './ThesisBook';
+
+export const VIEW_PRESETS: Record<ViewPresetId, { label: string; azimuth: number; elevation: number }> = {
+  default: { label: 'Default View', azimuth: -32, elevation: 12 },
+  front: { label: 'Front View', azimuth: 0, elevation: 0 },
+  back: { label: 'Back View', azimuth: 180, elevation: 0 },
+  spine: { label: 'Spine View', azimuth: -90, elevation: 0 },
+  top: { label: 'Top View', azimuth: 0, elevation: 89.9 },
+  bottom: { label: 'Bottom View', azimuth: 0, elevation: -89.9 },
+  isometric: { label: 'Isometric View', azimuth: -45, elevation: 35.26 },
+};
+
+const FOV = 35;
+const MIN_DISTANCE = 2.4;
+const MAX_DISTANCE = 11;
+const TWEEN_MS = 900;
+const PRESET_TOLERANCE = THREE.MathUtils.degToRad(3);
+const TAU = Math.PI * 2;
+const ORIGIN = new THREE.Vector3();
+
+const toSpherical = (azimuth: number, elevation: number, radius = 1) =>
+  new THREE.Spherical(radius, THREE.MathUtils.degToRad(90 - elevation), THREE.MathUtils.degToRad(azimuth));
+
+const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
+
+interface Tween {
+  from: THREE.Spherical;
+  to: THREE.Spherical;
+  targetFrom: THREE.Vector3;
+  start: number;
+}
+
+/** Renderer, studio lighting, camera and controls around one ThesisBook. Call dispose() when done. */
+export class ThesisScene {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 60);
+  private readonly controls: OrbitControls;
+  private readonly book: ThesisBook;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly floor: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial>;
+  private readonly environment: THREE.Texture;
+  private readonly resizeObserver: ResizeObserver;
+  private readonly host: HTMLElement;
+  private readonly onView: (view: ViewState) => void;
+  private frame = 0;
+  private lastTime = performance.now();
+  private dirty = true;
+  private pendingConfig: BookConfig | null = null;
+  private tween: Tween | null = null;
+  private lastReport = '';
+
+  constructor(host: HTMLElement, logo: HTMLImageElement | null, config: BookConfig, onView: (view: ViewState) => void) {
+    this.host = host;
+    this.onView = onView;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.VSMShadowMap; // blurred, like a studio softbox
+    this.renderer.shadowMap.autoUpdate = false; // the book only moves when its config changes
+    host.appendChild(this.renderer.domElement);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.environment = pmrem.fromScene(room, 0.04).texture;
+    room.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.environment;
+    this.scene.environmentIntensity = 0.3;
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.enablePan = false;
+    this.controls.minDistance = MIN_DISTANCE;
+    this.controls.maxDistance = MAX_DISTANCE;
+    this.controls.rotateSpeed = 0.8;
+    this.controls.autoRotateSpeed = 1.6;
+    this.controls.addEventListener('start', this.cancelTween);
+
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xd5dbe6, 0.55));
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
+    this.keyLight.position.set(-2, 8, 3.5);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.radius = 14;
+    this.keyLight.shadow.blurSamples = 20;
+    this.keyLight.shadow.bias = -0.0006;
+    this.keyLight.shadow.normalBias = 0.02;
+    Object.assign(this.keyLight.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: 1, far: 20 });
+    this.keyLight.shadow.camera.updateProjectionMatrix();
+    const fillLight = new THREE.DirectionalLight(0xe6eeff, 0.6);
+    fillLight.position.set(4, 2.5, -4.5);
+    const underLight = new THREE.DirectionalLight(0xffffff, 0.7); // keeps the bottom edge readable in Bottom View
+    underLight.position.set(1, -6, 2);
+    this.scene.add(this.keyLight, fillLight, underLight);
+
+    this.floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ color: 0x0a1530, opacity: 0.26 }));
+    this.floor.rotation.x = -Math.PI / 2;
+    this.floor.position.y = -BOOK_HEIGHT / 2 - 0.001;
+    this.floor.receiveShadow = true;
+    this.scene.add(this.floor);
+
+    this.book = new ThesisBook(logo);
+    this.book.update(config);
+    this.scene.add(this.book.group);
+    this.renderer.shadowMap.needsUpdate = true;
+
+    this.resizeObserver = new ResizeObserver(this.resize);
+    this.resizeObserver.observe(host);
+    this.resize();
+    this.camera.position.setFromSpherical(this.presetSpherical('default', this.fitDistance()));
+    this.controls.update();
+    this.frame = requestAnimationFrame(this.loop);
+  }
+
+  setConfig(config: BookConfig): void {
+    this.pendingConfig = config; // applied once per frame, so dragging a slider stays smooth
+  }
+
+  setAutoRotate(on: boolean): void {
+    if (on) this.tween = null;
+    this.controls.autoRotate = on;
+  }
+
+  /** Smoothly moves to a preset angle, keeping the current zoom. */
+  goTo(id: ViewPresetId): void {
+    this.animateTo(this.presetSpherical(id, this.distance()));
+  }
+
+  /** Back to the starting angle, zoom and pivot. */
+  resetCamera(): void {
+    this.animateTo(this.presetSpherical('default', this.fitDistance()));
+  }
+
+  /** 0 = farthest, 100 = closest. */
+  setZoom(percent: number): void {
+    this.tween = null;
+    const distance = MAX_DISTANCE - (THREE.MathUtils.clamp(percent, 0, 100) / 100) * (MAX_DISTANCE - MIN_DISTANCE);
+    const offset = this.camera.position.clone().sub(this.controls.target).setLength(distance);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.dirty = true;
+  }
+
+  dispose(): void {
+    cancelAnimationFrame(this.frame);
+    this.resizeObserver.disconnect();
+    this.controls.removeEventListener('start', this.cancelTween);
+    this.controls.dispose();
+    this.book.dispose();
+    this.keyLight.dispose();
+    this.floor.geometry.dispose();
+    this.floor.material.dispose();
+    this.environment.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.renderer.domElement.remove();
+  }
+
+  private readonly cancelTween = () => {
+    this.tween = null;
+  };
+
+  private readonly resize = () => {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.dirty = true;
+  };
+
+  private readonly loop = (now: number) => {
+    this.frame = requestAnimationFrame(this.loop);
+    const dt = Math.min((now - this.lastTime) / 1000, 0.1);
+    this.lastTime = now;
+
+    if (this.pendingConfig) {
+      this.book.update(this.pendingConfig);
+      this.pendingConfig = null;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.dirty = true;
+    }
+    let moved = this.controls.update(dt);
+    if (this.tween) {
+      this.stepTween(now);
+      moved = true;
+    }
+    if (!moved && !this.dirty) return; // idle: skip the GPU work
+    this.dirty = false;
+    this.renderer.render(this.scene, this.camera);
+    this.report();
+  };
+
+  private distance(): number {
+    return this.camera.position.distanceTo(this.controls.target);
+  }
+
+  /** Distance that fits the whole book in the current aspect ratio. */
+  private fitDistance(): number {
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(FOV / 2));
+    const byHeight = (BOOK_HEIGHT * 0.68) / tanHalf;
+    const byWidth = 1.45 / (tanHalf * this.camera.aspect);
+    return THREE.MathUtils.clamp(Math.max(byHeight, byWidth), MIN_DISTANCE, MAX_DISTANCE);
+  }
+
+  private presetSpherical(id: ViewPresetId, radius: number): THREE.Spherical {
+    const { azimuth, elevation } = VIEW_PRESETS[id];
+    return toSpherical(azimuth, elevation, radius);
+  }
+
+  private animateTo(to: THREE.Spherical): void {
+    const from = new THREE.Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target));
+    // go the short way round
+    to.theta = from.theta + ((((to.theta - from.theta) % TAU) + TAU + Math.PI) % TAU) - Math.PI;
+    this.tween = { from, to, targetFrom: this.controls.target.clone(), start: performance.now() };
+  }
+
+  private stepTween(now: number): void {
+    const tw = this.tween!;
+    const t = THREE.MathUtils.clamp((now - tw.start) / TWEEN_MS, 0, 1);
+    const e = easeInOutCubic(t);
+    const lerp = THREE.MathUtils.lerp;
+    const s = new THREE.Spherical(lerp(tw.from.radius, tw.to.radius, e), lerp(tw.from.phi, tw.to.phi, e), lerp(tw.from.theta, tw.to.theta, e));
+    this.controls.target.lerpVectors(tw.targetFrom, ORIGIN, e);
+    this.camera.position.setFromSpherical(s).add(this.controls.target);
+    this.camera.lookAt(this.controls.target);
+    if (t === 1) this.tween = null;
+  }
+
+  private report(): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const s = new THREE.Spherical().setFromVector3(offset);
+    const azimuth = Math.round(THREE.MathUtils.radToDeg(s.theta)) || 0;
+    const elevation = Math.round(90 - THREE.MathUtils.radToDeg(s.phi)) || 0;
+    const zoom = Math.round(((MAX_DISTANCE - s.radius) / (MAX_DISTANCE - MIN_DISTANCE)) * 100);
+    offset.normalize();
+    const preset =
+      (Object.keys(VIEW_PRESETS) as ViewPresetId[]).find((id) => {
+        const p = VIEW_PRESETS[id];
+        return offset.angleTo(new THREE.Vector3().setFromSpherical(toSpherical(p.azimuth, p.elevation))) < PRESET_TOLERANCE;
+      }) ?? null;
+    const key = `${azimuth}|${elevation}|${zoom}|${preset}`;
+    if (key === this.lastReport) return;
+    this.lastReport = key;
+    this.onView({ preset, azimuth, elevation, zoom });
+  }
+}
