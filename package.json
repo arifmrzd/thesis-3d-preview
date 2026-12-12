@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "typecheck": "tsc",
     "preview": "vite preview",
-    "test": "node --test src/data/thesis.test.ts"
+    "test": "node --test \"src/**/*.test.ts\""
   },
   "dependencies": {
     "lucide-react": "^1.91.0",

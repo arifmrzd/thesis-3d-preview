@@ -4,11 +4,27 @@ import type { TextRun } from '../types';
 /** Cover artwork resolution. */
 const PX_PER_MM = 7;
 const SERIF = '"Times New Roman", Times, Tinos, "Liberation Serif", Georgia, serif';
-/** Silver-white print on the cloth. */
-const INK = '#EDF0F5';
+/** Silver-white print for dark covers, charcoal print for light ones. */
+const INK_LIGHT = '#EDF0F5';
+const INK_DARK = '#1B2130';
 // The mask texture feeds roughnessMap (green) and metalnessMap (blue): matte cloth, smooth metallic foil.
 const MASK_BACKGROUND = 'rgb(0,255,0)';
 const MASK_INK = 'rgb(0,110,235)';
+
+const luminance = (css: string) => {
+  const { r, g, b } = new THREE.Color(css); // THREE.Color holds linear sRGB, as the WCAG formula needs
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+/** The print colour with the higher WCAG contrast against the cover colour. */
+export function inkFor(cover: string): string {
+  const background = luminance(cover);
+  const contrast = (ink: string) => {
+    const l = luminance(ink);
+    return (Math.max(l, background) + 0.05) / (Math.min(l, background) + 0.05);
+  };
+  return contrast(INK_LIGHT) >= contrast(INK_DARK) ? INK_LIGHT : INK_DARK;
+}
 
 export interface Painter {
   ctx: CanvasRenderingContext2D;
@@ -36,7 +52,7 @@ export function paintTexture(
   if (!ctx) throw new Error('Canvas 2D tidak tersedia.');
   ctx.fillStyle = mask ? MASK_BACKGROUND : background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  draw({ ctx, mask, ink: mask ? MASK_INK : INK, k: canvas.width / widthMm, widthMm, heightMm });
+  draw({ ctx, mask, ink: mask ? MASK_INK : inkFor(background), k: canvas.width / widthMm, widthMm, heightMm });
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = mask ? THREE.NoColorSpace : THREE.SRGBColorSpace;
