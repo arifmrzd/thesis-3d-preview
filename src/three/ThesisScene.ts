@@ -18,6 +18,8 @@ const FOV = 35;
 const MIN_DISTANCE = 2.4;
 const MAX_DISTANCE = 11;
 const TWEEN_MS = 900;
+const ZOOM_SMOOTHING = 14; // per second; higher settles faster
+const WHEEL_ZOOM = 0.001; // distance change per wheel pixel, ~10% per notch
 const PRESET_TOLERANCE = THREE.MathUtils.degToRad(3);
 const TAU = Math.PI * 2;
 const ORIGIN = new THREE.Vector3();
@@ -52,6 +54,7 @@ export class ThesisScene {
   private dirty = true;
   private pendingConfig: BookConfig | null = null;
   private tween: Tween | null = null;
+  private zoomTarget: number | null = null; // distance the camera is gliding to
   private lastReport = '';
 
   constructor(host: HTMLElement, logo: HTMLImageElement | null, config: BookConfig, onView: (view: ViewState) => void) {
@@ -82,7 +85,10 @@ export class ThesisScene {
     this.controls.maxDistance = MAX_DISTANCE;
     this.controls.rotateSpeed = 0.8;
     this.controls.autoRotateSpeed = 1.6;
-    this.controls.addEventListener('start', this.cancelTween);
+    this.controls.addEventListener('start', this.cancelMotion);
+    this.controls.addEventListener('change', this.markDirty); // pinch zoom moves the camera inside its event handler
+    // capture on the host so OrbitControls' own instant wheel zoom never runs
+    host.addEventListener('wheel', this.onWheel, { capture: true, passive: false });
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xd5dbe6, 0.55));
     this.keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -131,7 +137,7 @@ export class ThesisScene {
 
   /** Smoothly moves to a preset angle, keeping the current zoom. */
   goTo(id: ViewPresetId): void {
-    this.animateTo(this.presetSpherical(id, this.distance()));
+    this.animateTo(this.presetSpherical(id, this.zoomTarget ?? this.distance()));
   }
 
   /** Back to the starting angle, zoom and pivot. */
@@ -142,16 +148,15 @@ export class ThesisScene {
   /** 0 = farthest, 100 = closest. */
   setZoom(percent: number): void {
     this.tween = null;
-    const distance = MAX_DISTANCE - (THREE.MathUtils.clamp(percent, 0, 100) / 100) * (MAX_DISTANCE - MIN_DISTANCE);
-    const offset = this.camera.position.clone().sub(this.controls.target).setLength(distance);
-    this.camera.position.copy(this.controls.target).add(offset);
-    this.dirty = true;
+    this.zoomTarget = MAX_DISTANCE - (THREE.MathUtils.clamp(percent, 0, 100) / 100) * (MAX_DISTANCE - MIN_DISTANCE);
   }
 
   dispose(): void {
     cancelAnimationFrame(this.frame);
     this.resizeObserver.disconnect();
-    this.controls.removeEventListener('start', this.cancelTween);
+    this.controls.removeEventListener('start', this.cancelMotion);
+    this.controls.removeEventListener('change', this.markDirty);
+    this.host.removeEventListener('wheel', this.onWheel, { capture: true });
     this.controls.dispose();
     this.book.dispose();
     this.keyLight.dispose();
@@ -163,8 +168,22 @@ export class ThesisScene {
     this.renderer.domElement.remove();
   }
 
-  private readonly cancelTween = () => {
+  private readonly cancelMotion = () => {
     this.tween = null;
+    this.zoomTarget = null;
+  };
+
+  private readonly markDirty = () => {
+    this.dirty = true;
+  };
+
+  private readonly onWheel = (event: WheelEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 800 : 1);
+    const from = this.zoomTarget ?? this.distance();
+    this.tween = null;
+    this.zoomTarget = THREE.MathUtils.clamp(from * Math.exp(pixels * WHEEL_ZOOM), MIN_DISTANCE, MAX_DISTANCE);
   };
 
   private readonly resize = () => {
@@ -187,7 +206,9 @@ export class ThesisScene {
       this.renderer.shadowMap.needsUpdate = true;
       this.dirty = true;
     }
-    let moved = this.controls.update(dt);
+    const zooming = this.zoomTarget !== null;
+    if (zooming) this.stepZoom(dt);
+    let moved = this.controls.update(dt) || zooming;
     if (this.tween) {
       this.stepTween(now);
       moved = true;
@@ -197,6 +218,19 @@ export class ThesisScene {
     this.renderer.render(this.scene, this.camera);
     this.report();
   };
+
+  /** Eases the camera distance toward zoomTarget, frame-rate independent. */
+  private stepZoom(dt: number): void {
+    const target = this.zoomTarget!;
+    const current = this.distance();
+    let next = current + (target - current) * (1 - Math.exp(-ZOOM_SMOOTHING * dt));
+    if (Math.abs(target - next) < 1e-3) {
+      next = target;
+      this.zoomTarget = null;
+    }
+    const offset = this.camera.position.clone().sub(this.controls.target).setLength(next);
+    this.camera.position.copy(this.controls.target).add(offset);
+  }
 
   private distance(): number {
     return this.camera.position.distanceTo(this.controls.target);
@@ -219,6 +253,7 @@ export class ThesisScene {
     const from = new THREE.Spherical().setFromVector3(this.camera.position.clone().sub(this.controls.target));
     // go the short way round
     to.theta = from.theta + ((((to.theta - from.theta) % TAU) + TAU + Math.PI) % TAU) - Math.PI;
+    this.zoomTarget = null;
     this.tween = { from, to, targetFrom: this.controls.target.clone(), start: performance.now() };
   }
 
@@ -239,7 +274,8 @@ export class ThesisScene {
     const s = new THREE.Spherical().setFromVector3(offset);
     const azimuth = Math.round(THREE.MathUtils.radToDeg(s.theta)) || 0;
     const elevation = Math.round(90 - THREE.MathUtils.radToDeg(s.phi)) || 0;
-    const zoom = Math.round(((MAX_DISTANCE - s.radius) / (MAX_DISTANCE - MIN_DISTANCE)) * 100);
+    const radius = this.zoomTarget ?? s.radius; // the slider shows where a glide ends, so dragging it never fights back
+    const zoom = Math.round(((MAX_DISTANCE - radius) / (MAX_DISTANCE - MIN_DISTANCE)) * 100);
     offset.normalize();
     const preset =
       (Object.keys(VIEW_PRESETS) as ViewPresetId[]).find((id) => {
